@@ -1462,6 +1462,34 @@ body,
                             <button id="btn-clear-partial-form" class="btn btn-secondary">Clear / Cancel</button>
                         </div>
                     </div>
+
+                    <!-- CUSTOMER INVOICES TABLE IN POS -->
+                    <div class="table-container" style="flex-grow: 1; overflow-y: auto;">
+                        <h3 class="panel-title" style="font-size: 1.2rem;">Customer Invoices</h3>
+                        <input type="text" id="pos-partial-search-input" class="form-control" placeholder="Search by customer phone or name..." style="margin-bottom: 15px;" oninput="renderPartialPaymentTable()">
+                        
+                        <div id="pos-invoice-filter-buttons" class="report-buttons" style="margin-bottom: 15px;">
+                            <button class="btn btn-outline active" onclick="filterInvoices('partially-paid')">Partially Paid</button>
+                            <button class="btn btn-outline" onclick="filterInvoices('fully-paid')">Fully Paid</button>
+                            <button class="btn btn-outline" onclick="filterInvoices('all')">Show All</button>
+                        </div>
+
+                        <table class="cart-table">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Invoice ID</th>
+                                    <th>Customer</th>
+                                    <th>Total (Debit)</th>
+                                    <th>Paid (Credit)</th>
+                                    <th>Remaining</th>
+                                    <th>Status</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="pos-partial-invoices-table-body"></tbody>
+                        </table>
+                    </div>
                 </div>
                 <!-- END POS MODULE -->
 
@@ -9227,15 +9255,121 @@ function handlePaymentMethodChange(selectElement, detailsContainer) {
 function filterInvoices(status) {
     currentInvoiceFilter = status;
 
-    const buttons = document.querySelectorAll('#invoice-filter-buttons .btn');
-    buttons.forEach(btn => btn.classList.remove('active'));
+    // POS aur Sales Ledger dono jagah ke buttons ko active/inactive karein
+    document.querySelectorAll('#invoice-filter-buttons .btn, #pos-invoice-filter-buttons .btn').forEach(btn => btn.classList.remove('active'));
 
-    const activeButton = document.querySelector(`#invoice-filter-buttons .btn[onclick="filterInvoices('${status}')"]`);
-    if (activeButton) {
-        activeButton.classList.add('active');
-    }
+    document.querySelectorAll(`button[onclick="filterInvoices('${status}')"]`).forEach(btn => {
+        btn.classList.add('active');
+    });
 
     renderPartialPaymentTable();
+}
+
+// --- UPDATED RENDER TABLE WITH STATUS + DATE FILTERS (FOR BOTH POS & LEDGER) ---
+function renderPartialPaymentTable() {
+    const tbodies = [
+        document.getElementById('pos-partial-invoices-table-body'),
+        document.getElementById('partial-invoices-table-body')
+    ].filter(Boolean);
+
+    if (tbodies.length === 0) return;
+
+    // POS aur Ledger dono ke search inputs ko check karein
+    const posSearchVal = document.getElementById('pos-partial-search-input')?.value || '';
+    const ledgerSearchVal = document.getElementById('partial-search-input')?.value || '';
+    const searchQuery = (posSearchVal || ledgerSearchVal).toLowerCase().trim();
+
+    // 1. Status Filter (Partially Paid / Fully Paid / All)
+    let filtered;
+    if (currentInvoiceFilter === 'fully-paid') {
+        filtered = partialPaymentInvoices.filter(inv => inv.remainingBalance <= 0.01);
+    } else if (currentInvoiceFilter === 'partially-paid') {
+        filtered = partialPaymentInvoices.filter(inv => inv.remainingBalance > 0.01);
+    } else { 
+        filtered = [...partialPaymentInvoices];
+    }
+
+    // 2. Date Filter Logic
+    const now = typeof getCloudDate === 'function' ? getCloudDate() : new Date();
+
+    if (currentSalesDateFilter === 'today') {
+        const todayStr = getLocalDateString(now);
+        filtered = filtered.filter(inv => {
+            const invDateStr = getLocalDateString(inv.createdAt || (inv.payments && inv.payments[0]?.date));
+            return invDateStr === todayStr;
+        });
+    } else if (currentSalesDateFilter === 'yesterday') {
+        const yDate = new Date(now);
+        yDate.setDate(yDate.getDate() - 1);
+        const yesterdayStr = getLocalDateString(yDate);
+        filtered = filtered.filter(inv => {
+            const invDateStr = getLocalDateString(inv.createdAt || (inv.payments && inv.payments[0]?.date));
+            return invDateStr === yesterdayStr;
+        });
+    } else if (currentSalesDateFilter === '7days') {
+        const sevenDaysAgo = new Date(now);
+        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+        sevenDaysAgo.setHours(0, 0, 0, 0);
+        filtered = filtered.filter(inv => {
+            const invDate = new Date(inv.createdAt || (inv.payments && inv.payments[0]?.date));
+            return invDate >= sevenDaysAgo;
+        });
+    } else if (currentSalesDateFilter === 'custom') {
+        const fromVal = document.getElementById('sl-from-date')?.value;
+        const toVal = document.getElementById('sl-to-date')?.value;
+
+        if (fromVal) {
+            const fromDateObj = new Date(fromVal + 'T00:00:00');
+            filtered = filtered.filter(inv => new Date(inv.createdAt || (inv.payments && inv.payments[0]?.date)) >= fromDateObj);
+        }
+        if (toVal) {
+            const toDateObj = new Date(toVal + 'T23:59:59');
+            filtered = filtered.filter(inv => new Date(inv.createdAt || (inv.payments && inv.payments[0]?.date)) <= toDateObj);
+        }
+    }
+
+    // 3. Search Query Filter (Name, Phone, Invoice ID)
+    const filteredInvoices = filtered.filter(invoice =>
+        (invoice.customerName && invoice.customerName.toLowerCase().includes(searchQuery)) ||
+        (invoice.customerPhone && invoice.customerPhone.toLowerCase().includes(searchQuery)) ||
+        String(invoice.invoiceId).includes(searchQuery) 
+    ).sort((a,b) => b.invoiceId - a.invoiceId);
+
+    let rowsHTML = '';
+    if (filteredInvoices.length === 0) {
+        rowsHTML = '<tr><td colspan="8" style="text-align:center; padding: 18px; color: var(--text-color);">Selected filters ke mutabiq koi invoice nahi mili.</td></tr>';
+    } else {
+        filteredInvoices.forEach(invoice => {
+            const statusClass = getStatusClass(invoice.status);
+            const remainingColor = invoice.remainingBalance > 0.01 ? 'var(--danger-color)' : 'var(--success-color)';
+            const isFullyPaid = invoice.status === 'Fully Paid';
+            const invoiceDate = invoice.createdAt ? new Date(invoice.createdAt).toLocaleDateString() : '-';
+
+            rowsHTML += `
+                <tr>
+                    <td>${invoiceDate}</td>
+                    <td>#${invoice.invoiceId}</td>
+                    <td>${invoice.customerName}</td>
+                    <td>${CURRENCY_SYMBOL}${invoice.totalAmount.toFixed(2)}</td>
+                    <td>${CURRENCY_SYMBOL}${invoice.paidAmount.toFixed(2)}</td>
+                    <td style="color: ${remainingColor}; font-weight: bold;">${CURRENCY_SYMBOL}${invoice.remainingBalance.toFixed(2)}</td>
+                    <td><span class="${statusClass}">${invoice.status}</span></td>
+                    <td>
+                        <button class="btn btn-sm btn-info" onclick="openPaymentModal('${invoice.invoiceId}')" ${isFullyPaid ? 'disabled' : ''}>Add Payment</button>
+                        <button class="btn btn-sm btn-secondary" onclick="openViewPaymentsModal('${invoice.invoiceId}')">View Payments</button> 
+                        <button class="btn btn-sm btn-warning" onclick="editSaleInvoice('${invoice.invoiceId}')">Edit</button>
+                        <button class="btn btn-sm btn-primary" onclick="generateInvoicePDF('${invoice.invoiceId}')">PDF</button>
+                        <button class="btn btn-sm btn-danger" onclick="initiateSellReturn('${invoice.invoiceId}')">Return</button>
+                    </td>
+                </tr>
+            `;
+        });
+    }
+
+    // POS aur Ledger dono tables mein data populate karein
+    tbodies.forEach(tbody => {
+        tbody.innerHTML = rowsHTML;
+    });
 }
 
 async function editSaleInvoice(invoiceId) {  // <-- Yahan async lagaya hai
